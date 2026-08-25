@@ -11,7 +11,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: test-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: test-${{ runner.os }}-
+    - run: cargo test
+    - run: cargo clippy -- -D warnings
+
   build:
+    needs: test
     strategy:
       matrix:
         include:
@@ -34,7 +51,16 @@ jobs:
       if: runner.os == 'Linux'
       run: |
         sudo apt-get update
-        sudo apt-get install -y libgtk-3-dev libglib2.0-dev
+        sudo apt-get install -y \
+          libxkbcommon-dev \
+          libx11-dev \
+          libxcb1-dev \
+          libxcb-render0-dev \
+          libxcb-shape0-dev \
+          libxcb-xfixes0-dev \
+          libgl1-mesa-dev \
+          libegl1-mesa-dev \
+          libgtk-3-dev
 
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable
@@ -61,8 +87,57 @@ jobs:
         name: ${{ matrix.artifact }}
         path: target/${{ matrix.target }}/release/sysmon*
 
-  release:
+  package-windows:
     needs: build
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download build artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: sysmon-windows
+        path: build/
+
+    - name: Move release binary
+      shell: pwsh
+      run: |
+        if (Test-Path "build/sysmon.exe") {
+          Copy-Item "build/sysmon.exe" "installer/sysmon.exe"
+        } elseif (Test-Path "build/sysmon") {
+          Copy-Item "build/sysmon" "installer/sysmon.exe"
+        }
+
+    - name: Build NSIS installer
+      run: |
+        choco install nsis -y --no-progress
+        refreshenv
+        makensis -DAPP_VERSION=${{ github.ref_name }} installer\installer.nsi
+
+    - name: Create portable zip
+      shell: pwsh
+      run: |
+        $files = @(
+          "installer\sysmon.exe",
+          "installer\service_install.bat",
+          "installer\service_uninstall.bat",
+          "installer\uninstall.bat"
+        )
+        $zip = "SysMon-${{ github.ref_name }}-windows-x64.zip"
+        Compress-Archive -Path $files -DestinationPath $zip -Force
+        Write-Host "Portable zip: $zip ($(Get-Item $zip | Select-Object -ExpandProperty Length) bytes)"
+
+    - name: Upload installer
+      uses: actions/upload-artifact@v4
+      with:
+        name: installer
+        path: |
+          SysMon-Setup-${{ github.ref_name }}.exe
+          SysMon-${{ github.ref_name }}-windows-x64.zip
+
+  release:
+    needs: [build, package-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -72,6 +147,10 @@ jobs:
     - name: Download all artifacts
       uses: actions/download-artifact@v4
 
+    - name: Determine version
+      id: version
+      run: echo "tag=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
@@ -80,3 +159,5 @@ jobs:
           sysmon-windows/sysmon.exe
           sysmon-linux/sysmon
           sysmon-macos/sysmon
+          installer/SysMon-Setup-${{ steps.version.outputs.tag }}.exe
+          installer/SysMon-${{ steps.version.outputs.tag }}-windows-x64.zip

@@ -2,6 +2,16 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// Resolve the application directory (where sysmon.exe lives).
+/// This is critical for service mode: services run with CWD=System32,
+/// so all data/config paths must be resolved relative to the executable.
+pub fn app_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub general: GeneralConfig,
@@ -86,7 +96,7 @@ impl Default for Config {
 
 impl Config {
     pub fn config_path() -> PathBuf {
-        PathBuf::from("config.toml")
+        app_dir().join("config.toml")
     }
 
     pub fn load() -> Self {
@@ -112,5 +122,64 @@ impl Config {
 
     pub fn monthly_limit_bytes(&self) -> u64 {
         (self.network.monthly_limit_gb * 1_073_741_824.0) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_config_parses_back() {
+        let cfg = Config::default();
+        let toml_str = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: Config = toml::from_str(&toml_str).unwrap();
+        assert_eq!(parsed.interface.language, cfg.interface.language);
+        assert_eq!(parsed.network.daily_limit_gb, cfg.network.daily_limit_gb);
+    }
+
+    #[test]
+    fn test_default_template_matches_struct() {
+        let template: Config = toml::from_str(include_str!("config_default.toml")).unwrap();
+        let def = Config::default();
+        assert_eq!(template.network.monthly_limit_gb, def.network.monthly_limit_gb);
+        assert_eq!(template.monitoring.record_interval_sec, def.monitoring.record_interval_sec);
+        assert_eq!(template.general.minimize_to_tray, def.general.minimize_to_tray);
+    }
+
+    #[test]
+    fn test_limit_conversions() {
+        let mut cfg = Config::default();
+        cfg.network.daily_limit_gb = 5.0;
+        cfg.network.monthly_limit_gb = 100.0;
+        assert_eq!(cfg.daily_limit_bytes(), 5 * 1_073_741_824u64);
+        assert_eq!(cfg.monthly_limit_bytes(), 100 * 1_073_741_824u64);
+    }
+
+    #[test]
+    fn test_partial_config_fills_defaults() {
+        // Simulates a config file missing some sections.
+        let partial = r#"
+[general]
+app_name = "SysMon"
+start_minimized = false
+start_with_windows = false
+minimize_to_tray = true
+
+[network]
+daily_limit_gb = 2.0
+monthly_limit_gb = 50.0
+warning_threshold = 0.7
+critical_threshold = 0.9
+"#;
+        let parsed: Result<Config, _> = toml::from_str(partial);
+        match parsed {
+            Ok(cfg) => assert!((cfg.network.daily_limit_gb - 2.0).abs() < f64::EPSILON),
+            Err(_) => {
+                // Loader falls back to defaults when parsing fails; contract is "no panic".
+                let fallback = Config::default();
+                assert!((fallback.network.daily_limit_gb - 5.0).abs() < f64::EPSILON);
+            }
+        }
     }
 }

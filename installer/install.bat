@@ -2,7 +2,7 @@
 setlocal
 
 echo ====================================
-echo SysMon Installer v0.4.0
+echo SysMon Installer v0.7.0
 echo ====================================
 echo.
 

@@ -1,15 +1,14 @@
 use eframe::egui;
-use crate::monitor::SystemInfo;
-use crate::monitor::cpu::CpuMonitor;
+use crate::service::MonitorData;
+use crate::ui::i18n::I18n;
 use super::format_bytes;
-use std::sync::Arc;
 
 pub fn render(
     ui: &mut egui::Ui,
-    _cpu_monitor: &Arc<CpuMonitor>,
-    sys_info: &SystemInfo,
+    data: &MonitorData,
+    i18n: &I18n,
 ) {
-    ui.heading("Processes");
+    ui.heading(i18n.t("processes"));
     ui.separator();
 
     ui.add_space(4.0);
@@ -24,23 +23,17 @@ pub fn render(
         .column(egui_extras::Column::auto().at_least(80.0))
         .header(20.0, |mut header| {
             header.col(|ui| { ui.strong("PID"); });
-            header.col(|ui| { ui.strong("Name"); });
+            header.col(|ui| { ui.strong(i18n.t("processes")); });
             header.col(|ui| { ui.strong("CPU"); });
-            header.col(|ui| { ui.strong("Memory"); });
+            header.col(|ui| { ui.strong(i18n.t("memory")); });
         })
         .body(|mut body| {
-            let mut processes: Vec<_> = sys_info.sys.processes().into_iter().collect();
-            processes.sort_by(|a, b| b.1.cpu_usage().partial_cmp(&a.1.cpu_usage()).unwrap());
-            
-            for (pid, proc_info) in processes.iter().take(50) {
+            for proc_info in &data.processes {
                 body.row(18.0, |mut row| {
-                    row.col(|ui| { ui.label(pid.to_string()); });
-                    row.col(|ui| { 
-                        let name = proc_info.name().to_string_lossy().to_string();
-                        ui.label(name); 
-                    });
-                    row.col(|ui| { 
-                        let cpu = proc_info.cpu_usage();
+                    row.col(|ui| { ui.label(proc_info.pid.to_string()); });
+                    row.col(|ui| { ui.label(proc_info.name.clone()); });
+                    row.col(|ui| {
+                        let cpu = proc_info.cpu_usage;
                         let color = if cpu >= 50.0 {
                             egui::Color32::from_rgb(243, 139, 168)
                         } else if cpu >= 20.0 {
@@ -48,10 +41,16 @@ pub fn render(
                         } else {
                             egui::Color32::from_rgb(166, 227, 161)
                         };
-                        ui.colored_label(color, format!("{:.1}%", cpu)); 
+                        ui.colored_label(color, format!("{:.1}%", cpu));
                     });
-                    row.col(|ui| { ui.label(format_bytes(proc_info.memory())); });
+                    row.col(|ui| { ui.label(format_bytes(proc_info.memory)); });
                 });
             }
         });
+
+    if data.processes.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(i18n.t("no_data"));
+        });
+    }
 }

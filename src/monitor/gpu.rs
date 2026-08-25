@@ -1,28 +1,40 @@
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static mut GPU_CACHE: Option<(Instant, Option<f32>, Option<u64>, Option<u64>)> = None;
-static mut GPU_PROCESS_CACHE: Option<(Instant, Vec<(u32, String, f32)>)> = None;
+struct GpuCache {
+    time: Instant,
+    usage: Option<f32>,
+    memory_used: Option<u64>,
+    memory_total: Option<u64>,
+}
+
+static GPU_CACHE: Mutex<Option<GpuCache>> = Mutex::new(None);
 
 pub fn get_gpu_info() -> (Option<f32>, Option<u64>, Option<u64>) {
     #[cfg(target_os = "windows")]
     {
-        unsafe {
-            if let Some((time, usage, used, total)) = &GPU_CACHE {
-                if time.elapsed() < Duration::from_secs(2) {
-                    return (*usage, *used, *total);
+        {
+            let cache = GPU_CACHE.lock().unwrap();
+            if let Some(ref c) = *cache {
+                if c.time.elapsed() < Duration::from_secs(2) {
+                    return (c.usage, c.memory_used, c.memory_total);
                 }
             }
         }
-        
+
         let result = get_gpu_info_inner();
-        
-        unsafe {
-            GPU_CACHE = Some((Instant::now(), result.0, result.1, result.2));
-        }
-        
+
+        let mut cache = GPU_CACHE.lock().unwrap();
+        *cache = Some(GpuCache {
+            time: Instant::now(),
+            usage: result.0,
+            memory_used: result.1,
+            memory_total: result.2,
+        });
+
         result
     }
-    
+
     #[cfg(not(target_os = "windows"))]
     {
         (None, None, None)
@@ -33,14 +45,14 @@ pub fn get_gpu_info() -> (Option<f32>, Option<u64>, Option<u64>) {
 fn get_gpu_info_inner() -> (Option<f32>, Option<u64>, Option<u64>) {
     use std::process::Command;
     use std::os::windows::process::CommandExt;
-    
+
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    
+
     let output = Command::new("nvidia-smi")
         .args(&["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    
+
     if let Ok(out) = output {
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -53,65 +65,6 @@ fn get_gpu_info_inner() -> (Option<f32>, Option<u64>, Option<u64>) {
             }
         }
     }
-    
+
     (None, None, None)
-}
-
-pub fn get_process_gpu_usage() -> Vec<(u32, String, f32)> {
-    #[cfg(target_os = "windows")]
-    {
-        unsafe {
-            if let Some((time, procs)) = &GPU_PROCESS_CACHE {
-                if time.elapsed() < Duration::from_secs(3) {
-                    return procs.clone();
-                }
-            }
-        }
-        
-        let result = get_process_gpu_usage_inner();
-        
-        unsafe {
-            GPU_PROCESS_CACHE = Some((Instant::now(), result.clone()));
-        }
-        
-        result
-    }
-    
-    #[cfg(not(target_os = "windows"))]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn get_process_gpu_usage_inner() -> Vec<(u32, String, f32)> {
-    use std::process::Command;
-    use std::os::windows::process::CommandExt;
-    
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    
-    let mut result = Vec::new();
-    
-    let output = Command::new("nvidia-smi")
-        .args(&["--query-compute-apps=pid,used_memory,name", "--format=csv,noheader,nounits"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    
-    if let Ok(out) = output {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split(", ").collect();
-                if parts.len() >= 3 {
-                    if let Ok(pid) = parts[0].parse::<u32>() {
-                        let name = parts[2].to_string();
-                        let mem = parts[1].parse::<f32>().unwrap_or(0.0);
-                        result.push((pid, name, mem));
-                    }
-                }
-            }
-        }
-    }
-    
-    result
 }

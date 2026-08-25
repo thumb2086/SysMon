@@ -1,6 +1,5 @@
 use rusqlite::{Connection, params};
 use chrono::{NaiveDate, NaiveDateTime, Utc};
-use std::path::PathBuf;
 
 pub struct Database {
     conn: Connection,
@@ -8,7 +7,6 @@ pub struct Database {
 
 #[derive(Debug, Clone)]
 pub struct TrafficRecord {
-    pub id: Option<i64>,
     pub timestamp: NaiveDateTime,
     pub interface_name: String,
     pub bytes_sent: u64,
@@ -24,19 +22,30 @@ pub struct DailyTraffic {
     pub total_bytes: u64,
 }
 
+impl Default for DailyTraffic {
+    fn default() -> Self {
+        DailyTraffic {
+            date: Utc::now().date_naive(),
+            total_sent: 0,
+            total_received: 0,
+            total_bytes: 0,
+        }
+    }
+}
+
 impl Database {
-    pub fn new() -> Self {
-        let path = PathBuf::from("data");
+    pub fn new() -> Result<Self, rusqlite::Error> {
+        let path = crate::config::app_dir().join("data");
         std::fs::create_dir_all(&path).ok();
-        
-        let conn = Connection::open(path.join("sysmon.db")).unwrap();
+
+        let conn = Connection::open(path.join("sysmon.db"))?;
         let db = Database { conn };
         db.init_tables();
-        db
+        Ok(db)
     }
 
     fn init_tables(&self) {
-        self.conn.execute_batch("
+        if let Err(e) = self.conn.execute_batch("
             CREATE TABLE IF NOT EXISTS traffic (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp DATETIME NOT NULL,
@@ -45,22 +54,24 @@ impl Database {
                 bytes_received INTEGER,
                 total_bytes INTEGER
             );
-            
-            CREATE INDEX IF NOT EXISTS idx_traffic_timestamp 
+
+            CREATE INDEX IF NOT EXISTS idx_traffic_timestamp
             ON traffic(timestamp);
-            
+
             CREATE TABLE IF NOT EXISTS daily_stats (
                 date DATE PRIMARY KEY,
                 total_sent INTEGER,
                 total_received INTEGER,
                 total_bytes INTEGER
             );
-        ").unwrap();
+        ") {
+            tracing::error!("Failed to init DB tables: {}", e);
+        }
     }
 
     pub fn insert_traffic(&self, record: &TrafficRecord) {
-        self.conn.execute(
-            "INSERT INTO traffic (timestamp, interface_name, bytes_sent, bytes_received, total_bytes) 
+        if let Err(e) = self.conn.execute(
+            "INSERT INTO traffic (timestamp, interface_name, bytes_sent, bytes_received, total_bytes)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 record.timestamp.to_string(),
@@ -69,15 +80,23 @@ impl Database {
                 record.bytes_received,
                 record.total_bytes
             ],
-        ).unwrap();
+        ) {
+            tracing::error!("Failed to insert traffic record: {}", e);
+        }
     }
 
     pub fn get_daily_traffic(&self, date: NaiveDate) -> DailyTraffic {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = match self.conn.prepare(
             "SELECT COALESCE(SUM(bytes_sent), 0), COALESCE(SUM(bytes_received), 0), COALESCE(SUM(total_bytes), 0)
              FROM traffic WHERE DATE(timestamp) = ?1"
-        ).unwrap();
-        
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("Failed to prepare daily traffic query: {}", e);
+                return DailyTraffic { date, ..Default::default() };
+            }
+        };
+
         let date_str = date.format("%Y-%m-%d").to_string();
         let result = stmt.query_row(params![date_str], |row| {
             Ok((
@@ -86,7 +105,7 @@ impl Database {
                 row.get::<_, u64>(2)?
             ))
         }).unwrap_or((0, 0, 0));
-        
+
         DailyTraffic {
             date,
             total_sent: result.0,
@@ -96,11 +115,19 @@ impl Database {
     }
 
     pub fn get_monthly_traffic(&self, year: i32, month: u32) -> DailyTraffic {
-        let mut stmt = self.conn.prepare(
+        let date = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or_else(|| Utc::now().date_naive());
+
+        let mut stmt = match self.conn.prepare(
             "SELECT COALESCE(SUM(bytes_sent), 0), COALESCE(SUM(bytes_received), 0), COALESCE(SUM(total_bytes), 0)
              FROM traffic WHERE strftime('%Y', timestamp) = ?1 AND strftime('%m', timestamp) = ?2"
-        ).unwrap();
-        
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("Failed to prepare monthly traffic query: {}", e);
+                return DailyTraffic { date, ..Default::default() };
+            }
+        };
+
         let month_str = format!("{:02}", month);
         let result = stmt.query_row(params![year.to_string(), month_str], |row| {
             Ok((
@@ -109,8 +136,7 @@ impl Database {
                 row.get::<_, u64>(2)?
             ))
         }).unwrap_or((0, 0, 0));
-        
-        let date = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+
         DailyTraffic {
             date,
             total_sent: result.0,
@@ -122,12 +148,12 @@ impl Database {
     pub fn get_traffic_history(&self, days: u32) -> Vec<DailyTraffic> {
         let today = Utc::now().date_naive();
         let mut history = Vec::new();
-        
+
         for i in 0..days {
             let date = today - chrono::Duration::days(i as i64);
             history.push(self.get_daily_traffic(date));
         }
-        
+
         history.reverse();
         history
     }
@@ -135,9 +161,11 @@ impl Database {
     pub fn cleanup_old_data(&self, retention_days: u32) {
         let cutoff = Utc::now().date_naive() - chrono::Duration::days(retention_days as i64);
         let cutoff_str = cutoff.format("%Y-%m-%d").to_string();
-        self.conn.execute(
+        if let Err(e) = self.conn.execute(
             "DELETE FROM traffic WHERE DATE(timestamp) < ?1",
             params![cutoff_str],
-        ).unwrap();
+        ) {
+            tracing::error!("Failed to cleanup old data: {}", e);
+        }
     }
 }
