@@ -4,7 +4,7 @@ pub fn get_network_traffic(networks: &Networks) -> (u64, u64) {
     let mut sent = 0u64;
     let mut received = 0u64;
 
-    for (_name, data) in networks.iter() {
+    for data in networks.values() {
         sent += data.total_transmitted();
         received += data.total_received();
     }
@@ -35,7 +35,7 @@ pub fn disconnect_network(interface: &str) -> bool {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
         Command::new("netsh")
-            .args(&["interface", "set", "interface", &format!("name={}", interface), "admin=disabled"])
+            .args(["interface", "set", "interface", &format!("name={}", interface), "admin=disabled"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
@@ -61,7 +61,7 @@ pub fn reconnect_network(interface: &str) -> bool {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
         Command::new("netsh")
-            .args(&["interface", "set", "interface", &format!("name={}", interface), "admin=enabled"])
+            .args(["interface", "set", "interface", &format!("name={}", interface), "admin=enabled"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())

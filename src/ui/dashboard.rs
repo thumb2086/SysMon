@@ -222,7 +222,7 @@ pub fn render(
                         );
                         painter.rect_filled(bar_rect, egui::Rounding::same(4.0), color);
 
-                        ui.label(format!("{}", format_bytes(day.total_bytes)));
+                        ui.label(format_bytes(day.total_bytes).to_string());
                     });
                 }
             });

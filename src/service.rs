@@ -218,8 +218,8 @@ impl MonitorService {
             networks.refresh();
             let (net_sent, net_recv) = network::get_network_traffic(&networks);
 
-            let sent_rate = if net_sent >= last_network_sent { net_sent - last_network_sent } else { 0 };
-            let recv_rate = if net_recv >= last_network_recv { net_recv - last_network_recv } else { 0 };
+            let sent_rate = net_sent.saturating_sub(last_network_sent);
+            let recv_rate = net_recv.saturating_sub(last_network_recv);
             last_network_sent = net_sent;
             last_network_recv = net_recv;
             total_sent += sent_rate;
@@ -244,7 +244,7 @@ impl MonitorService {
             if d.download_history.len() > 60 { d.download_history.pop_front(); }
             if d.upload_history.len() > 60 { d.upload_history.pop_front(); }
 
-            if tick_count % 5 == 0 {
+            if tick_count.is_multiple_of(5) {
                 let mut procs: Vec<_> = sys.processes().iter().map(|(pid, p)| {
                     ProcessInfo {
                         pid: pid.as_u32(),

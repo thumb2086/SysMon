@@ -143,10 +143,10 @@ fn render_common(ui: &mut egui::Ui, config: &mut Config, i18n: &I18n) -> Setting
         ui.checkbox(&mut config.alerts.enabled, i18n.t("enable_alerts"));
         ui.checkbox(&mut config.alerts.notification_sound, i18n.t("notification_sound"));
         ui.checkbox(&mut config.alerts.auto_disconnect_on_limit, i18n.t("auto_disconnect"));
-        if config.alerts.auto_disconnect_on_limit {
-            if ui.small_button(i18n.t("reconnect")).clicked() {
-                reconnect_all();
-            }
+        if config.alerts.auto_disconnect_on_limit
+            && ui.small_button(i18n.t("reconnect")).clicked()
+        {
+            reconnect_all();
         }
     });
 
@@ -258,7 +258,7 @@ fn install_service() {
 #[cfg(windows)]
 fn reconnect_all() {
     let networks = sysinfo::Networks::new_with_refreshed_list();
-    for (name, _) in networks.iter() {
+    for name in networks.keys() {
         let lower = name.to_lowercase();
         if lower.contains("loopback") || lower == "lo" || lower.contains("bluetooth") {
             continue;

@@ -49,7 +49,7 @@ fn get_gpu_info_inner() -> (Option<f32>, Option<u64>, Option<u64>) {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
     let output = Command::new("nvidia-smi")
-        .args(&["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"])
+        .args(["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
