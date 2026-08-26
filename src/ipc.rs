@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 #[cfg(windows)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -11,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 use crate::service::MonitorData;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\sysmon_ipc";
+/// Hard timeout for any single IPC round-trip. The UI thread must NEVER block.
+pub const IPC_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum IpcRequest {
@@ -156,38 +159,48 @@ impl IpcSnapshot {
 }
 
 /// Try to fetch a snapshot from a running SysMon service.
-/// Returns None if the service is not available.
+/// Hard-bounded by IPC_TIMEOUT — safe to call from any thread, but
+/// callers on the UI thread should prefer the background probe pattern.
 pub fn try_get_snapshot() -> Option<IpcSnapshot> {
+    try_get_snapshot_timeout(IPC_TIMEOUT)
+}
+
+pub fn try_get_snapshot_timeout(timeout: Duration) -> Option<IpcSnapshot> {
     #[cfg(windows)]
     {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()?;
-        let result = rt.block_on(async {
-            let mut client = ClientOptions::new().open(PIPE_NAME).ok()?;
-            let req = serde_json::to_vec(&IpcRequest::GetSnapshot).ok()?;
-            client.write_all(&req).await.ok()?;
-            let mut buf = vec![0u8; 262_144];
-            let n = client.read(&mut buf).await.ok()?;
-            serde_json::from_slice(&buf[..n]).ok()
+        let result = rt.block_on(async move {
+            tokio::time::timeout(timeout, async {
+                let mut client = ClientOptions::new().open(PIPE_NAME).ok()?;
+                let req = serde_json::to_vec(&IpcRequest::GetSnapshot).ok()?;
+                client.write_all(&req).await.ok()?;
+                let mut buf = vec![0u8; 262_144];
+                let n = client.read(&mut buf).await.ok()?;
+                serde_json::from_slice(&buf[..n]).ok()
+            })
+            .await
+            .ok()?
         });
         result
     }
 
     #[cfg(not(windows))]
     {
+        let _ = timeout;
         None
     }
 }
 
 /// Check whether the SysMon service is reachable via IPC.
+/// Intended to be called from a BACKGROUND thread only.
 pub fn is_service_available() -> bool {
     try_get_snapshot().is_some()
 }
 
 /// Spawn the named-pipe server thread (used in service mode).
-/// The returned join handle runs until `cancel` is triggered.
 #[cfg(windows)]
 pub fn start_ipc_server(
     data: Arc<RwLock<MonitorData>>,
@@ -287,5 +300,14 @@ mod tests {
         assert_eq!(back.network_sent, md.network_sent);
         assert_eq!(back.cpu_cores, md.cpu_cores);
         assert_eq!(back.download_history.len(), 60);
+    }
+
+    #[test]
+    fn test_probe_no_service_returns_quickly() {
+        // No service running in test env: must return None well under IPC_TIMEOUT.
+        let start = std::time::Instant::now();
+        let result = try_get_snapshot();
+        assert!(result.is_none());
+        assert!(start.elapsed() < Duration::from_secs(5), "probe took too long: {:?}", start.elapsed());
     }
 }

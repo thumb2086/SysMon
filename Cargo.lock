@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "sysmon"
-version = "0.7.1"
+version = "0.7.4"
 dependencies = [
  "chrono",
  "eframe",

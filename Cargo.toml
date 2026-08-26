@@ -1,6 +1,6 @@
 [package]
 name = "sysmon"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2021"
 authors = ["SysMon"]
 description = "Lightweight system monitor with network traffic tracking, Windows service mode, and system tray"
@@ -36,7 +36,7 @@ tray-icon = "0.19"
 image = "0.25"
 
 # Async runtime
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "net", "signal", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "net", "signal", "io-util", "macros", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 # Logging
