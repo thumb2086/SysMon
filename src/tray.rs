@@ -18,7 +18,11 @@ impl TrayManager {
             .with_icon(generate_tray_icon())
             .build()
         {
-            Ok(t) => Some(t),
+            Ok(t) => {
+                tracing::info!("Tray icon created");
+                promote_tray_icon();
+                Some(t)
+            }
             Err(e) => {
                 tracing::warn!("Failed to create tray icon: {}", e);
                 None
@@ -45,6 +49,53 @@ impl TrayManager {
             }
         }
         TrayAction::None
+    }
+}
+
+/// Windows 11 hides new tray icons in the overflow flyout by default.
+/// Promote ours via HKCU\Control Panel\NotifyIconSettings\<hash>\IsPromoted=1
+/// so it always shows on the taskbar. Harmless no-op on other versions.
+fn promote_tray_icon() {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let exe_str = exe.to_string_lossy().to_lowercase();
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let root_path = r"Control Panel\NotifyIconSettings";
+    let root = match hkcu.open_subkey_with_flags(root_path, KEY_READ | KEY_WRITE) {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::debug!("NotifyIconSettings not available: {}", e);
+            return;
+        }
+    };
+
+    for key_name in root.enum_keys().flatten() {
+        let sub = match root.open_subkey_with_flags(&key_name, KEY_READ | KEY_WRITE) {
+            Ok(k) => k,
+            Err(_) => continue,
+        };
+        let path: String = sub.get_value("ExecutablePath").unwrap_or_default();
+        if path.to_lowercase() == exe_str {
+            if let Err(e) = sub.set_value("IsPromoted", &1u32) {
+                tracing::debug!("IsPromoted write failed: {}", e);
+            } else {
+                tracing::info!("Tray icon promoted to taskbar");
+            }
+            return;
+        }
+    }
+    tracing::debug!("Tray icon entry not yet in NotifyIconSettings; will promote next launch");
+}
+
+impl Default for TrayManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

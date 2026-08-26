@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, OnceLock};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -11,7 +11,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::service::MonitorData;
 
-pub const PIPE_NAME: &str = r"\\.\pipe\sysmon_ipc";
+/// Pipe name; overridable via SYSMON_PIPE_NAME env var for testing
+/// (lets a test service run alongside a real one).
+pub fn pipe_name() -> &'static str {
+    static PIPE: OnceLock<String> = OnceLock::new();
+    PIPE.get_or_init(|| {
+        std::env::var("SYSMON_PIPE_NAME").unwrap_or_else(|_| r"\\.\pipe\sysmon_ipc".to_string())
+    })
+}
+
 /// Hard timeout for any single IPC round-trip. The UI thread must NEVER block.
 pub const IPC_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -174,7 +182,7 @@ pub fn try_get_snapshot_timeout(timeout: Duration) -> Option<IpcSnapshot> {
             .ok()?;
         let result = rt.block_on(async move {
             tokio::time::timeout(timeout, async {
-                let mut client = ClientOptions::new().open(PIPE_NAME).ok()?;
+                let mut client = ClientOptions::new().open(pipe_name()).ok()?;
                 let req = serde_json::to_vec(&IpcRequest::GetSnapshot).ok()?;
                 client.write_all(&req).await.ok()?;
                 let mut buf = vec![0u8; 262_144];
@@ -223,7 +231,7 @@ pub fn start_ipc_server(
             rt.block_on(async move {
                 let mut server = match ServerOptions::new()
                     .first_pipe_instance(true)
-                    .create(PIPE_NAME)
+                    .create(pipe_name())
                 {
                     Ok(s) => s,
                     Err(e) => {
@@ -249,7 +257,7 @@ pub fn start_ipc_server(
                             if cancel.is_cancelled() {
                                 break;
                             }
-                            match ServerOptions::new().first_pipe_instance(false).create(PIPE_NAME) {
+                            match ServerOptions::new().first_pipe_instance(false).create(pipe_name()) {
                                 Ok(s) => server = s,
                                 Err(e) => {
                                     tracing::error!("Failed to recreate IPC pipe: {}", e);

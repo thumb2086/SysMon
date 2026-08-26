@@ -23,6 +23,12 @@ pub struct SysMonApp {
     monitor: Option<MonitorService>,
     attach: AttachState,
     probe_rx: Option<mpsc::Receiver<bool>>,
+    /// Signalled by the IPC poller on every successful snapshot.
+    snapshot_rx: Option<mpsc::Receiver<()>>,
+    /// Tells the IPC poller to stop (used when falling back to local mode).
+    poller_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Last time a snapshot arrived (Attached mode health check).
+    last_snapshot: Option<std::time::Instant>,
     tray: Option<TrayManager>,
     i18n: I18n,
     current_tab: Tab,
@@ -47,6 +53,7 @@ impl SysMonApp {
         std::thread::Builder::new()
             .name("sysmon-probe".to_string())
             .spawn(move || {
+                tracing::info!("Probing service at {}", crate::ipc::pipe_name());
                 let available = crate::ipc::is_service_available();
                 let _ = probe_tx.send(available);
             })
@@ -62,6 +69,9 @@ impl SysMonApp {
             monitor: None,
             attach: AttachState::Probing,
             probe_rx: Some(probe_rx),
+            snapshot_rx: None,
+            poller_stop: None,
+            last_snapshot: None,
             current_tab: Tab::Dashboard,
             applied_theme: String::new(),
             window_visible,
@@ -69,7 +79,16 @@ impl SysMonApp {
     }
 
     fn start_local_monitor(&mut self) {
-        tracing::info!("Starting local monitoring");
+        if self.attach != AttachState::Local {
+            tracing::info!("Starting local monitoring");
+        }
+        // Stop the IPC poller if one is running.
+        if let Some(flag) = &self.poller_stop {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.poller_stop = None;
+        self.snapshot_rx = None;
+
         let svc = MonitorService::new(self.config.clone());
         self.data = svc.data.clone();
         self.monitor = Some(svc);
@@ -79,18 +98,56 @@ impl SysMonApp {
     fn attach_to_service(&mut self) {
         tracing::info!("Attaching to running SysMon service via IPC");
         let poller_data = self.data.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let (tx, rx) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name("sysmon-ipc-poll".to_string())
-            .spawn(move || loop {
-                if let Some(snapshot) = crate::ipc::try_get_snapshot() {
-                    if let Ok(mut d) = poller_data.write() {
-                        *d = snapshot.to_monitor_data();
+            .spawn(move || {
+                let mut first = true;
+                loop {
+                    if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        tracing::info!("IPC poller stopped");
+                        break;
                     }
+                    if let Some(snapshot) = crate::ipc::try_get_snapshot() {
+                        if first {
+                            tracing::info!("IPC poller: first snapshot received");
+                            first = false;
+                        }
+                        if let Ok(mut d) = poller_data.write() {
+                            *d = snapshot.to_monitor_data();
+                        }
+                        let _ = tx.send(());
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
                 }
-                std::thread::sleep(Duration::from_secs(1));
             })
             .ok();
+        self.poller_stop = Some(stop);
+        self.snapshot_rx = Some(rx);
+        self.last_snapshot = Some(std::time::Instant::now());
         self.attach = AttachState::Attached;
+    }
+
+    /// If the service stops delivering snapshots, fall back to local
+    /// monitoring so the UI keeps working no matter how broken the
+    /// service is (old version, deadlock, crashed monitor thread...).
+    fn check_service_health(&mut self) {
+        if self.attach != AttachState::Attached {
+            return;
+        }
+        if let Some(rx) = &self.snapshot_rx {
+            while rx.try_recv().is_ok() {
+                self.last_snapshot = Some(std::time::Instant::now());
+            }
+        }
+        if let Some(last) = self.last_snapshot {
+            if last.elapsed() > Duration::from_secs(10) {
+                tracing::warn!("Service stale for >10s; falling back to local monitoring");
+                self.start_local_monitor();
+            }
+        }
     }
 
     fn apply_theme(ctx: &egui::Context, theme: &str) {
@@ -133,9 +190,11 @@ impl eframe::App for SysMonApp {
             }
         }
 
+        // ---- Service health: fall back to local mode if service is stale ----
+        self.check_service_health();
+
         // ---- Tray events ----
-        if let Some(tray) = &mut self.tray {
-            match tray.poll_events() {
+        if let Some(tray) = &mut self.tray {            match tray.poll_events() {
                 TrayAction::Toggle => {
                     self.window_visible = !self.window_visible;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.window_visible));

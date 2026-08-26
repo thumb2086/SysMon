@@ -1,22 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod config;
-mod monitor;
-mod storage;
-mod alerts;
-mod tray;
-mod ui;
-mod service;
-
-#[cfg(windows)]
-mod windows_service;
-
-mod ipc;
-
 use eframe::egui;
 use single_instance::SingleInstance;
 use std::fs;
+
+use sysmon::app;
+use sysmon::config;
 
 const DEFAULT_CONFIG: &str = include_str!("config_default.toml");
 
@@ -33,7 +22,7 @@ fn main() {
         #[cfg(windows)]
         {
             tracing::info!("Starting in service mode");
-            if let Err(e) = windows_service::start() {
+            if let Err(e) = sysmon::windows_service::start() {
                 tracing::error!("Service failed: {}", e);
                 eprintln!("Service failed: {}", e);
             }
