@@ -92,11 +92,18 @@ jobs:
           Copy-Item "build/sysmon" "installer/sysmon.exe"
         }
 
-    - name: Build NSIS installer
+    - name: Install NSIS
       run: |
-        choco install nsis -y --no-progress
-        refreshenv
-        makensis -DAPP_VERSION=${{ github.ref_name }} installer\installer.nsi
+        choco install nsis --no-progress -y
+        echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+    - name: Build NSIS installer
+      shell: pwsh
+      run: |
+        $nsis = Get-Command makensis -ErrorAction SilentlyContinue
+        if (-not $nsis) { $nsis = Get-ChildItem "C:\Program Files (x86)\NSIS\makensis.exe" -ErrorAction SilentlyContinue }
+        if ($nsis) { & $nsis.Source "-DAPP_VERSION=${{ github.ref_name }}" installer\installer.nsi }
+        else { Write-Error "makensis not found"; exit 1 }
 
     - name: Create portable zip
       shell: pwsh
