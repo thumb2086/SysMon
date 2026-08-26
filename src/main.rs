@@ -78,7 +78,36 @@ fn main() {
         "SysMon",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_fonts(egui::FontDefinitions::default());
+            // Load CJK font for Chinese text support
+            let mut fonts = egui::FontDefinitions::default();
+            let font_paths = [
+                "C:\\Windows\\Fonts\\msyh.ttc",   // Microsoft YaHei
+                "C:\\Windows\\Fonts\\msjh.ttc",   // Microsoft JhengHei
+                "C:\\Windows\\Fonts\\mingliu.ttc", // MingLiU
+            ];
+            for path in &font_paths {
+                if let Ok(data) = std::fs::read(path) {
+                    let name = std::path::Path::new(path)
+                        .file_stem()
+                        .unwrap()
+                        .to_string_lossy()
+                        .to_string();
+                    fonts.font_data.insert(
+                        name.clone(),
+                        egui::FontData::from_owned(data),
+                    );
+                    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                        family.insert(0, name.clone());
+                    }
+                    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                        family.insert(0, name);
+                    }
+                    tracing::info!("Loaded CJK font: {}", path);
+                    break;
+                }
+            }
+            cc.egui_ctx.set_fonts(fonts);
+
             Ok(Box::new(app::SysMonApp::new(config)))
         }),
     ).unwrap();

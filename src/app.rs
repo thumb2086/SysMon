@@ -54,12 +54,7 @@ impl SysMonApp {
         SysMonApp {
             i18n: I18n::new(&config.interface.language),
             applied_theme: config.interface.theme.clone(),
-            tray: Some(TrayManager::new(
-                "顯示視窗 / Show",
-                "隱藏視窗 / Hide",
-                "離開 / Quit",
-                "SysMon",
-            )),
+            tray: Some(TrayManager::new("SysMon - Left: Show/Hide, Right: Quit")),
             config,
             data,
             monitor,
@@ -77,7 +72,7 @@ impl SysMonApp {
     }
 
     fn handle_tray_and_window_events(&mut self, ctx: &egui::Context) {
-        if let Some(tray) = &self.tray {
+        if let Some(tray) = &mut self.tray {
             match tray.poll_events() {
                 TrayAction::Show => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
