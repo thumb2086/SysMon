@@ -54,7 +54,7 @@ impl SysMonApp {
         SysMonApp {
             i18n: I18n::new(&config.interface.language),
             applied_theme: config.interface.theme.clone(),
-            tray: Some(TrayManager::new("SysMon - Left: Show/Hide, Right: Quit")),
+            tray: Some(TrayManager::new()),
             config,
             data,
             monitor,
@@ -116,7 +116,7 @@ impl eframe::App for SysMonApp {
 
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("SysMon");
+                ui.heading(format!("SysMon v{}", env!("CARGO_PKG_VERSION")));
                 ui.separator();
 
                 if ui.selectable_label(self.current_tab == Tab::Dashboard, self.i18n.t("dashboard")).clicked() {

@@ -1,3 +1,4 @@
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -10,13 +11,27 @@ pub enum TrayAction {
 
 pub struct TrayManager {
     _tray: Option<TrayIcon>,
+    show_id: MenuId,
+    hide_id: MenuId,
+    quit_id: MenuId,
     visible: bool,
 }
 
 impl TrayManager {
-    pub fn new(tooltip: &str) -> Self {
-        let tray = match TrayIconBuilder::new()
-            .with_tooltip(tooltip)
+    pub fn new() -> Self {
+        let show_id = MenuId::new("sysmon_show");
+        let hide_id = MenuId::new("sysmon_hide");
+        let quit_id = MenuId::new("sysmon_quit");
+
+        let menu = Menu::new();
+        let _ = menu.append(&MenuItem::with_id(show_id.clone(), "顯示視窗", true, None));
+        let _ = menu.append(&MenuItem::with_id(hide_id.clone(), "隱藏視窗", true, None));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&MenuItem::with_id(quit_id.clone(), "離開", true, None));
+
+let tray = match TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("SysMon")
             .with_icon(generate_tray_icon())
             .build()
         {
@@ -29,11 +44,26 @@ impl TrayManager {
 
         TrayManager {
             _tray: tray,
+            show_id,
+            hide_id,
+            quit_id,
             visible: true,
         }
     }
 
-    pub fn poll_events(&mut self) -> TrayAction {
+    pub fn poll_events(&self) -> TrayAction {
+        // Handle menu events
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id == self.quit_id {
+                return TrayAction::Quit;
+            } else if event.id == self.show_id {
+                return TrayAction::Show;
+            } else if event.id == self.hide_id {
+                return TrayAction::Hide;
+            }
+        }
+
+        // Handle tray icon click events
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
             match event {
                 TrayIconEvent::Click {
@@ -41,11 +71,10 @@ impl TrayManager {
                     button_state: tray_icon::MouseButtonState::Up,
                     ..
                 } => {
-                    self.visible = !self.visible;
                     return if self.visible {
-                        TrayAction::Show
-                    } else {
                         TrayAction::Hide
+                    } else {
+                        TrayAction::Show
                     };
                 }
                 TrayIconEvent::Click {
@@ -53,6 +82,8 @@ impl TrayManager {
                     button_state: tray_icon::MouseButtonState::Up,
                     ..
                 } => {
+                    // Right-click shows menu (handled by MenuEvent above)
+                    // But also handle as quit for direct right-click
                     return TrayAction::Quit;
                 }
                 _ => {}
