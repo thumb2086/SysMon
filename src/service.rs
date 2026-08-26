@@ -32,6 +32,49 @@ pub struct MonitorData {
     pub monthly_traffic: DailyTraffic,
     pub traffic_history_7d: Vec<DailyTraffic>,
     pub processes: Vec<ProcessInfo>,
+    /// Live, correctly-baselined usage for today (no double counting).
+    pub daily_usage: u64,
+    pub daily_sent: u64,
+    pub daily_recv: u64,
+    /// Live usage for the current month.
+    pub monthly_usage: u64,
+    pub monthly_sent: u64,
+    pub monthly_recv: u64,
+}
+
+/// Live usage from session counters minus a baseline.
+/// The baseline absorbs traffic already counted elsewhere (DB seed at
+/// startup, or everything before a midnight rollover), so the result is
+/// always "traffic counted toward the current period" exactly once.
+pub fn live_usage(session_total: u64, baseline: i128) -> u64 {
+    (session_total as i128 - baseline).max(0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_live_usage_startup_seed() {
+        // DB had 3 GB at startup; session counted 1 GB since.
+        // baseline = -3GB, session total = 1GB -> live = 4GB (not 1, not 4+3)
+        let base = -(3_000_000_000i128);
+        assert_eq!(live_usage(1_000_000_000, base), 4_000_000_000);
+    }
+
+    #[test]
+    fn test_live_usage_midnight_rollover() {
+        // At midnight session=10GB, fresh DB says 0.2GB already recorded today.
+        // baseline = 10GB - 0.2GB -> live = 0.2GB (yesterday excluded)
+        let session = 10_000_000_000u64;
+        let base = session as i128 - 200_000_000i128;
+        assert_eq!(live_usage(session, base), 200_000_000);
+    }
+
+    #[test]
+    fn test_live_usage_never_negative() {
+        assert_eq!(live_usage(100, 500), 0);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +112,12 @@ impl Default for MonitorData {
             monthly_traffic: DailyTraffic::default(),
             traffic_history_7d: Vec::new(),
             processes: Vec::new(),
+            daily_usage: 0,
+            daily_sent: 0,
+            daily_recv: 0,
+            monthly_usage: 0,
+            monthly_sent: 0,
+            monthly_recv: 0,
         }
     }
 }
@@ -182,15 +231,20 @@ impl MonitorService {
         let now = chrono::Utc::now();
         let today = now.date_naive();
 
-        // Seed from DB with timeout — never blocks forever
-        let seed_daily = query_daily(&db_tx, today)
-            .map(|t| t.total_bytes)
-            .unwrap_or(0);
-        let mut seed_monthly = query_monthly(&db_tx, now.year(), now.month())
-            .map(|t| t.total_bytes)
-            .unwrap_or(0);
+        // Seed from DB with timeout — never blocks forever.
+        // Baselines absorb traffic already recorded in the DB, so
+        // live usage = session counters - baseline is never double-counted.
+        let db_daily = query_daily(&db_tx, today).unwrap_or_default();
+        let db_monthly = query_monthly(&db_tx, now.year(), now.month()).unwrap_or_default();
+        let mut base_daily_total = -(db_daily.total_bytes as i128);
+        let mut base_daily_sent = -(db_daily.total_sent as i128);
+        let mut base_daily_recv = -(db_daily.total_received as i128);
+        let mut base_monthly_total = -(db_monthly.total_bytes as i128);
+        let mut base_monthly_sent = -(db_monthly.total_sent as i128);
+        let mut base_monthly_recv = -(db_monthly.total_received as i128);
         let mut last_date = today;
 
+        // Alerts reuse the same live numbers the UI shows.
         let (alert_cfg, thresholds) = {
             let cfg = config.read().unwrap();
             (
@@ -233,14 +287,30 @@ impl MonitorService {
             let date_changed = now_date != last_date;
             if date_changed {
                 alert_manager.reset_daily_alerts();
+                // Rollover: re-baseline daily counters so yesterday's session
+                // traffic is excluded. The fresh DB query covers anything the
+                // previous tick already recorded after midnight.
+                let fresh = query_daily(&db_tx, now_date).unwrap_or_default();
+                base_daily_total = (total_sent + total_recv) as i128 - fresh.total_bytes as i128;
+                base_daily_sent = total_sent as i128 - fresh.total_sent as i128;
+                base_daily_recv = total_recv as i128 - fresh.total_received as i128;
                 if (now_date.year(), now_date.month()) != (last_date.year(), last_date.month()) {
                     alert_manager.reset_monthly_alerts();
-                    seed_monthly = query_monthly(&db_tx, now_date.year(), now_date.month())
-                        .map(|t| t.total_bytes)
-                        .unwrap_or(0);
+                    let fresh_m = query_monthly(&db_tx, now_date.year(), now_date.month()).unwrap_or_default();
+                    base_monthly_total = (total_sent + total_recv) as i128 - fresh_m.total_bytes as i128;
+                    base_monthly_sent = total_sent as i128 - fresh_m.total_sent as i128;
+                    base_monthly_recv = total_recv as i128 - fresh_m.total_received as i128;
                 }
                 last_date = now_date;
             }
+
+            // Live usage — single source of truth for UI and alerts.
+            let daily_usage = live_usage(total_sent + total_recv, base_daily_total);
+            let daily_sent = live_usage(total_sent, base_daily_sent);
+            let daily_recv = live_usage(total_recv, base_daily_recv);
+            let monthly_usage = live_usage(total_sent + total_recv, base_monthly_total);
+            let monthly_sent = live_usage(total_sent, base_monthly_sent);
+            let monthly_recv = live_usage(total_recv, base_monthly_recv);
 
             // ---- Update shared snapshot (single short-lived write lock, NO blocking calls inside) ----
             {
@@ -257,6 +327,12 @@ impl MonitorService {
                 d.network_received = total_recv;
                 d.network_sent_rate = sent_rate;
                 d.network_recv_rate = recv_rate;
+                d.daily_usage = daily_usage;
+                d.daily_sent = daily_sent;
+                d.daily_recv = daily_recv;
+                d.monthly_usage = monthly_usage;
+                d.monthly_sent = monthly_sent;
+                d.monthly_recv = monthly_recv;
 
                 d.download_history.push_back(recv_rate);
                 d.upload_history.push_back(sent_rate);
@@ -264,6 +340,9 @@ impl MonitorService {
                 if d.upload_history.len() > 60 { d.upload_history.pop_front(); }
 
                 if tick_count.is_multiple_of(5) {
+                    // Without this the process list is a frozen snapshot from
+                    // startup; per-process CPU also needs regular refreshes.
+                    sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
                     let mut procs: Vec<_> = sys.processes().iter().map(|(pid, p)| {
                         ProcessInfo {
                             pid: pid.as_u32(),
@@ -278,18 +357,15 @@ impl MonitorService {
                 }
             } // ---- write lock released here ----
 
-            // ---- Alert checks: outside the lock ----
+            // ---- Alert checks: outside the lock, using the live values ----
             if last_alert_check.elapsed() >= Duration::from_secs(5) {
                 last_alert_check = Instant::now();
 
-                let live_daily = seed_daily + total_sent + total_recv;
-                let live_monthly = seed_monthly + total_sent + total_recv;
-
                 let (warn_pct, crit_pct) = thresholds;
                 let action = alert_manager.check_thresholds_with(
-                    live_daily,
+                    daily_usage,
                     config.read().unwrap().daily_limit_bytes(),
-                    live_monthly,
+                    monthly_usage,
                     config.read().unwrap().monthly_limit_bytes(),
                     warn_pct,
                     crit_pct,
@@ -323,14 +399,9 @@ impl MonitorService {
                 };
                 let _ = db_tx.send(DbRequest::InsertTraffic(record));
                 last_record_time = Instant::now();
-                // Update seeds so live counters stay accurate after recording
-                if let Some(t) = query_daily(&db_tx, now_date) {
-                    data.write().unwrap().daily_traffic = t.clone();
-                }
-                if let Some(m) = query_monthly(&db_tx, now_date.year(), now_date.month()) {
-                    seed_monthly = m.total_bytes;
-                    data.write().unwrap().monthly_traffic = m;
-                }
+                // Baselines intentionally unchanged: recorded traffic is
+                // already included in the session counters, so live usage
+                // stays exact without any adjustment here.
             }
 
             if last_cleanup.elapsed() >= Duration::from_secs(3600) {

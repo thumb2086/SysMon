@@ -168,4 +168,14 @@ impl Database {
             tracing::error!("Failed to cleanup old data: {}", e);
         }
     }
+
+    /// Clear ALL recorded traffic. Works even while another process
+    /// (the service) has the DB open — SQLite serializes the write.
+    pub fn reset_all(&self) {
+        if let Err(e) = self.conn.execute_batch("DELETE FROM traffic; DELETE FROM daily_stats;") {
+            tracing::error!("Failed to reset database: {}", e);
+        } else {
+            tracing::info!("Traffic database reset");
+        }
+    }
 }

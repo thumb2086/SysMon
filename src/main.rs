@@ -35,7 +35,9 @@ fn main() {
         return;
     }
 
-    let instance = SingleInstance::new("SysMon_SingleInstance").unwrap();
+    let instance_name = std::env::var("SYSMON_INSTANCE_NAME")
+        .unwrap_or_else(|_| "SysMon_SingleInstance".to_string());
+    let instance = SingleInstance::new(&instance_name).unwrap();
     if !instance.is_single() {
         eprintln!("SysMon is already running!");
         return;

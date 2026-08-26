@@ -1,10 +1,11 @@
 use eframe::egui;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, mpsc};
 use std::time::Duration;
 
 use crate::config::Config;
 use crate::service::{MonitorData, MonitorService};
-use crate::tray::{TrayAction, TrayManager};
+use crate::tray::TrayManager;
 use crate::ui::i18n::I18n;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,15 +27,15 @@ pub struct SysMonApp {
     /// Signalled by the IPC poller on every successful snapshot.
     snapshot_rx: Option<mpsc::Receiver<()>>,
     /// Tells the IPC poller to stop (used when falling back to local mode).
-    poller_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    poller_stop: Option<Arc<AtomicBool>>,
     /// Last time a snapshot arrived (Attached mode health check).
     last_snapshot: Option<std::time::Instant>,
     tray: Option<TrayManager>,
+    /// Shared with the tray threads — they toggle it directly.
+    window_visible: Arc<AtomicBool>,
     i18n: I18n,
     current_tab: Tab,
     applied_theme: String,
-    /// We issue every Visible() command ourselves, so this stays accurate.
-    window_visible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,11 +60,11 @@ impl SysMonApp {
             })
             .ok();
 
-        let window_visible = !config.general.start_minimized;
+        let window_visible = Arc::new(AtomicBool::new(!config.general.start_minimized));
 
         SysMonApp {
             i18n: I18n::new(&config.interface.language),
-            tray: Some(TrayManager::new()),
+            tray: None, // created on first update() — needs the egui Context
             config,
             data: Arc::new(RwLock::new(MonitorData::default())),
             monitor: None,
@@ -84,7 +85,7 @@ impl SysMonApp {
         }
         // Stop the IPC poller if one is running.
         if let Some(flag) = &self.poller_stop {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            flag.store(true, Ordering::Relaxed);
         }
         self.poller_stop = None;
         self.snapshot_rx = None;
@@ -98,7 +99,7 @@ impl SysMonApp {
     fn attach_to_service(&mut self) {
         tracing::info!("Attaching to running SysMon service via IPC");
         let poller_data = self.data.clone();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
         let (tx, rx) = mpsc::channel::<()>();
         std::thread::Builder::new()
@@ -106,7 +107,7 @@ impl SysMonApp {
             .spawn(move || {
                 let mut first = true;
                 loop {
-                    if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    if stop_flag.load(Ordering::Relaxed) {
                         tracing::info!("IPC poller stopped");
                         break;
                     }
@@ -167,6 +168,17 @@ impl eframe::App for SysMonApp {
             self.applied_theme = self.config.interface.theme.clone();
         }
 
+        // ---- Tray: created lazily on first frame (needs the Context) ----
+        if self.tray.is_none() {
+            self.tray = Some(TrayManager::new(
+                ctx.clone(),
+                self.window_visible.clone(),
+                &self.i18n.t("tray_show"),
+                &self.i18n.t("tray_hide"),
+                &self.i18n.t("tray_quit"),
+            ));
+        }
+
         // ---- Resolve background probe (non-blocking) ----
         if self.attach == AttachState::Probing {
             if let Some(rx) = &self.probe_rx {
@@ -192,25 +204,6 @@ impl eframe::App for SysMonApp {
 
         // ---- Service health: fall back to local mode if service is stale ----
         self.check_service_health();
-
-        // ---- Tray events ----
-        if let Some(tray) = &mut self.tray {            match tray.poll_events() {
-                TrayAction::Toggle => {
-                    self.window_visible = !self.window_visible;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.window_visible));
-                    if self.window_visible {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                }
-                TrayAction::Quit => {
-                    tracing::info!("Quit requested from tray");
-                    // Trigger the natural close flow — never exit(0) from here,
-                    // it deadlocks in atexit while tearing down GPU/tokio resources.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                TrayAction::None => {}
-            }
-        }
 
         // ---- Window close button: quit via the natural eframe flow ----
         // Do NOT cancel, do NOT exit(0): returning from update() with
@@ -260,10 +253,8 @@ impl eframe::App for SysMonApp {
                 Tab::Settings => {
                     let attached = self.attach == AttachState::Attached;
                     match crate::ui::settings::render(ui, &mut self.config, &self.i18n, attached) {
-                        crate::ui::settings::SettingsAction::Saved => {
-                            self.i18n = I18n::new(&self.config.interface.language);
-                        }
-                        crate::ui::settings::SettingsAction::Reset => {
+                        crate::ui::settings::SettingsAction::Saved
+                        | crate::ui::settings::SettingsAction::Reset => {
                             self.i18n = I18n::new(&self.config.interface.language);
                         }
                         crate::ui::settings::SettingsAction::None => {}

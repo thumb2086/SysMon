@@ -117,11 +117,11 @@ impl Config {
     }
 
     pub fn daily_limit_bytes(&self) -> u64 {
-        (self.network.daily_limit_gb * 1_073_741_824.0) as u64
+        (self.network.daily_limit_gb * 1_000_000_000.0) as u64
     }
 
     pub fn monthly_limit_bytes(&self) -> u64 {
-        (self.network.monthly_limit_gb * 1_073_741_824.0) as u64
+        (self.network.monthly_limit_gb * 1_000_000_000.0) as u64
     }
 }
 
@@ -152,8 +152,9 @@ mod tests {
         let mut cfg = Config::default();
         cfg.network.daily_limit_gb = 5.0;
         cfg.network.monthly_limit_gb = 100.0;
-        assert_eq!(cfg.daily_limit_bytes(), 5 * 1_073_741_824u64);
-        assert_eq!(cfg.monthly_limit_bytes(), 100 * 1_073_741_824u64);
+        // Decimal GB (matches ISP billing and the UI formatter)
+        assert_eq!(cfg.daily_limit_bytes(), 5_000_000_000);
+        assert_eq!(cfg.monthly_limit_bytes(), 100_000_000_000);
     }
 
     #[test]

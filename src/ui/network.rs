@@ -17,13 +17,12 @@ pub fn render(
 
     let daily_limit = config.daily_limit_bytes();
     let monthly_limit = config.monthly_limit_bytes();
-    let monthly_traffic = &data.monthly_traffic;
 
     ui.group(|ui| {
         ui.set_min_width(ui.available_width());
         ui.heading(format!("{} ({})", i18n.t("traffic_history"), i18n.t("today")));
 
-        let daily_total = data.daily_traffic.total_bytes + data.network_sent + data.network_received;
+        let daily_total = data.daily_usage;
 
         let daily_pct = if daily_limit > 0 {
             daily_total as f64 / daily_limit as f64
@@ -41,13 +40,10 @@ pub fn render(
 
         progress_bar(ui, daily_pct.min(1.0), color);
 
-        let daily_sent = data.daily_traffic.total_sent + data.network_sent;
-        let daily_recv = data.daily_traffic.total_received + data.network_received;
-
         ui.horizontal(|ui| {
-            ui.label(format!("{}: {}", i18n.t("download"), format_bytes(daily_recv)));
+            ui.label(format!("{}: {}", i18n.t("download"), format_bytes(data.daily_recv)));
             ui.separator();
-            ui.label(format!("{}: {}", i18n.t("upload"), format_bytes(daily_sent)));
+            ui.label(format!("{}: {}", i18n.t("upload"), format_bytes(data.daily_sent)));
         });
 
         ui.label(format!("{}: {} / {} ({:.1}%)",
@@ -65,7 +61,7 @@ pub fn render(
         ui.heading(format!("{} ({})", i18n.t("traffic_history"), i18n.t("total")));
 
         let monthly_pct = if monthly_limit > 0 {
-            monthly_traffic.total_bytes as f64 / monthly_limit as f64
+            data.monthly_usage as f64 / monthly_limit as f64
         } else {
             0.0
         };
@@ -81,14 +77,14 @@ pub fn render(
         progress_bar(ui, monthly_pct.min(1.0), color);
 
         ui.horizontal(|ui| {
-            ui.label(format!("{}: {}", i18n.t("download"), format_bytes(monthly_traffic.total_received)));
+            ui.label(format!("{}: {}", i18n.t("download"), format_bytes(data.monthly_recv)));
             ui.separator();
-            ui.label(format!("{}: {}", i18n.t("upload"), format_bytes(monthly_traffic.total_sent)));
+            ui.label(format!("{}: {}", i18n.t("upload"), format_bytes(data.monthly_sent)));
         });
 
         ui.label(format!("{}: {} / {} ({:.1}%)",
             i18n.t("total"),
-            format_bytes(monthly_traffic.total_bytes),
+            format_bytes(data.monthly_usage),
             format_bytes(monthly_limit),
             monthly_pct * 100.0
         ));

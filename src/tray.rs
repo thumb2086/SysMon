@@ -1,20 +1,42 @@
-use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent, Icon};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum TrayAction {
-    None,
-    Toggle,
-    Quit,
-}
+use eframe::egui;
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 pub struct TrayManager {
     _tray: Option<TrayIcon>,
 }
 
 impl TrayManager {
-    pub fn new() -> Self {
+    /// Creates the tray icon and two dedicated event threads.
+    ///
+    /// CRITICAL: tray events are handled on background threads with BLOCKING
+    /// recv, NOT in egui's update() — when the window is hidden, egui stops
+    /// calling update(), so any polling there would deadlock the tray
+    /// (hidden window can never be restored or closed).
+    /// `egui::Context::send_viewport_cmd` is thread-safe.
+    pub fn new(
+        ctx: egui::Context,
+        visible: Arc<AtomicBool>,
+        show_text: &str,
+        hide_text: &str,
+        quit_text: &str,
+    ) -> Self {
+        let show_id = MenuId::new("sysmon_show");
+        let hide_id = MenuId::new("sysmon_hide");
+        let quit_id = MenuId::new("sysmon_quit");
+
+        let menu = Menu::new();
+        let _ = menu.append(&MenuItem::with_id(show_id.clone(), show_text, true, None));
+        let _ = menu.append(&MenuItem::with_id(hide_id.clone(), hide_text, true, None));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&MenuItem::with_id(quit_id.clone(), quit_text, true, None));
+
         let tray = match TrayIconBuilder::new()
-            .with_tooltip("SysMon - Click: Toggle, Right-click: Quit")
+            .with_menu(Box::new(menu))
+            .with_tooltip("SysMon")
             .with_icon(generate_tray_icon())
             .build()
         {
@@ -29,27 +51,82 @@ impl TrayManager {
             }
         };
 
+        // Thread 1: native menu item clicks
+        {
+            let ctx = ctx.clone();
+            let visible = visible.clone();
+            let (sid, hid, qid) = (show_id.clone(), hide_id.clone(), quit_id.clone());
+            std::thread::Builder::new()
+                .name("sysmon-tray-menu".to_string())
+                .spawn(move || loop {
+                    match MenuEvent::receiver().recv() {
+                        Ok(event) => {
+                            if event.id == sid {
+                                show_window(&ctx, &visible);
+                            } else if event.id == hid {
+                                hide_window(&ctx, &visible);
+                            } else if event.id == qid {
+                                quit_app(&ctx);
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!("MenuEvent channel closed: {}", e);
+                            break;
+                        }
+                    }
+                })
+                .ok();
+        }
+
+        // Thread 2: tray icon clicks (left = toggle; right opens the native menu)
+        {
+            let ctx = ctx.clone();
+            let visible = visible.clone();
+            std::thread::Builder::new()
+                .name("sysmon-tray-click".to_string())
+                .spawn(move || loop {
+                    match TrayIconEvent::receiver().recv() {
+                        Ok(TrayIconEvent::Click {
+                            button: tray_icon::MouseButton::Left,
+                            button_state: tray_icon::MouseButtonState::Up,
+                            ..
+                        }) => {
+                            if visible.load(Ordering::Relaxed) {
+                                hide_window(&ctx, &visible);
+                            } else {
+                                show_window(&ctx, &visible);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::error!("TrayIconEvent channel closed: {}", e);
+                            break;
+                        }
+                    }
+                })
+                .ok();
+        }
+
         TrayManager { _tray: tray }
     }
+}
 
-    pub fn poll_events(&mut self) -> TrayAction {
-        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            match event {
-                TrayIconEvent::Click {
-                    button: tray_icon::MouseButton::Left,
-                    button_state: tray_icon::MouseButtonState::Up,
-                    ..
-                } => return TrayAction::Toggle,
-                TrayIconEvent::Click {
-                    button: tray_icon::MouseButton::Right,
-                    button_state: tray_icon::MouseButtonState::Up,
-                    ..
-                } => return TrayAction::Quit,
-                _ => {}
-            }
-        }
-        TrayAction::None
-    }
+fn show_window(ctx: &egui::Context, visible: &AtomicBool) {
+    visible.store(true, Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
+fn hide_window(ctx: &egui::Context, visible: &AtomicBool) {
+    visible.store(false, Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+}
+
+fn quit_app(ctx: &egui::Context) {
+    tracing::info!("Quit requested from tray menu");
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    ctx.request_repaint();
 }
 
 /// Windows 11 hides new tray icons in the overflow flyout by default.
@@ -66,8 +143,7 @@ fn promote_tray_icon() {
     let exe_str = exe.to_string_lossy().to_lowercase();
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let root_path = r"Control Panel\NotifyIconSettings";
-    let root = match hkcu.open_subkey_with_flags(root_path, KEY_READ | KEY_WRITE) {
+    let root = match hkcu.open_subkey_with_flags(r"Control Panel\NotifyIconSettings", KEY_READ | KEY_WRITE) {
         Ok(k) => k,
         Err(e) => {
             tracing::debug!("NotifyIconSettings not available: {}", e);
@@ -91,12 +167,6 @@ fn promote_tray_icon() {
         }
     }
     tracing::debug!("Tray icon entry not yet in NotifyIconSettings; will promote next launch");
-}
-
-impl Default for TrayManager {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 fn generate_tray_icon() -> Icon {

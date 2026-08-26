@@ -180,6 +180,23 @@ fn render_common(ui: &mut egui::Ui, config: &mut Config, i18n: &I18n) -> Setting
         });
     });
 
+    ui.add_space(8.0);
+
+    ui.group(|ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(i18n.t("data"));
+
+        if ui.button(i18n.t("reset_db")).clicked() {
+            match crate::storage::Database::new() {
+                Ok(db) => {
+                    db.reset_all();
+                    tracing::info!("Traffic database reset from settings");
+                }
+                Err(e) => tracing::error!("Cannot open database for reset: {}", e),
+            }
+        }
+    });
+
     ui.add_space(16.0);
 
     ui.horizontal(|ui| {

@@ -88,7 +88,8 @@ pub fn render(
         ui.heading(format!("{} ({})", i18n.t("network"), i18n.t("today")));
 
         let daily_limit = config.daily_limit_bytes();
-        let daily_total = data.daily_traffic.total_bytes + data.network_sent + data.network_received;
+        // Correct live usage from the monitor (baselined, no double counting)
+        let daily_total = data.daily_usage;
 
         let daily_pct = if daily_limit > 0 {
             daily_total as f64 / daily_limit as f64

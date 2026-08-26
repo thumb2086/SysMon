@@ -64,6 +64,11 @@ impl I18n {
             (Language::ZhTW, "mode_local") => "本機監控模式".to_string(),
             (Language::ZhTW, "mode_service") => "已連接背景服務".to_string(),
             (Language::ZhTW, "reconnect") => "重新連接網路".to_string(),
+            (Language::ZhTW, "tray_show") => "顯示視窗".to_string(),
+            (Language::ZhTW, "tray_hide") => "隱藏視窗".to_string(),
+            (Language::ZhTW, "tray_quit") => "離開".to_string(),
+            (Language::ZhTW, "data") => "資料".to_string(),
+            (Language::ZhTW, "reset_db") => "重置流量資料庫".to_string(),
             
             (Language::En, "dashboard") => "Dashboard".to_string(),
             (Language::En, "network") => "Network".to_string(),
@@ -110,6 +115,11 @@ impl I18n {
             (Language::En, "mode_local") => "Local monitoring mode".to_string(),
             (Language::En, "mode_service") => "Connected to background service".to_string(),
             (Language::En, "reconnect") => "Reconnect Network".to_string(),
+            (Language::En, "tray_show") => "Show Window".to_string(),
+            (Language::En, "tray_hide") => "Hide Window".to_string(),
+            (Language::En, "tray_quit") => "Quit".to_string(),
+            (Language::En, "data") => "Data".to_string(),
+            (Language::En, "reset_db") => "Reset Traffic Database".to_string(),
             
             _ => key.to_string(),
         }

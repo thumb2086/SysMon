@@ -48,6 +48,19 @@ pub struct IpcSnapshot {
     pub monthly_traffic: DailyTrafficDto,
     pub traffic_history_7d: Vec<DailyTrafficDto>,
     pub processes: Vec<ProcessInfoDto>,
+    /// Live baselined usage (serde default keeps compat with older services).
+    #[serde(default)]
+    pub daily_usage: u64,
+    #[serde(default)]
+    pub daily_sent: u64,
+    #[serde(default)]
+    pub daily_recv: u64,
+    #[serde(default)]
+    pub monthly_usage: u64,
+    #[serde(default)]
+    pub monthly_sent: u64,
+    #[serde(default)]
+    pub monthly_recv: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +120,12 @@ impl IpcSnapshot {
                 cpu_usage: p.cpu_usage,
                 memory: p.memory,
             }).collect(),
+            daily_usage: d.daily_usage,
+            daily_sent: d.daily_sent,
+            daily_recv: d.daily_recv,
+            monthly_usage: d.monthly_usage,
+            monthly_sent: d.monthly_sent,
+            monthly_recv: d.monthly_recv,
         }
     }
 
@@ -162,6 +181,12 @@ impl IpcSnapshot {
                 cpu_usage: p.cpu_usage,
                 memory: p.memory,
             }).collect(),
+            daily_usage: self.daily_usage,
+            daily_sent: self.daily_sent,
+            daily_recv: self.daily_recv,
+            monthly_usage: self.monthly_usage,
+            monthly_sent: self.monthly_sent,
+            monthly_recv: self.monthly_recv,
         }
     }
 }

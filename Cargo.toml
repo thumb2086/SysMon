@@ -1,6 +1,6 @@
 [package]
 name = "sysmon"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2021"
 authors = ["SysMon"]
 description = "Lightweight system monitor with network traffic tracking, Windows service mode, and system tray"
