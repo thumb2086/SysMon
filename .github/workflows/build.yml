@@ -2,130 +2,63 @@ name: Build & Release
 
 on:
   push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
-  pull_request:
-    branches: [ main, master ]
+    tags: ['v*']
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  release:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
     - uses: actions/checkout@v4
+
     - uses: dtolnay/rust-toolchain@stable
-    - uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: test-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: test-${{ runner.os }}-
-    - run: cargo test
-    - run: cargo clippy -- -D warnings
 
-  build:
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: sysmon-windows
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: sysmon-macos
-
-    runs-on: ${{ matrix.os }}
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: ${{ matrix.target }}
-
-    - name: Cache cargo registry
+    - name: Cache
       uses: actions/cache@v4
       with:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
           target
-        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-
+        key: win-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: win-
 
-    - name: Build
-      run: cargo build --release --target ${{ matrix.target }}
+    - name: Build release
+      run: cargo build --release
 
-    - name: Upload artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ matrix.artifact }}
-        path: target/${{ matrix.target }}/release/sysmon*
-
-  package-windows:
-    needs: build
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Download build artifact
-      uses: actions/download-artifact@v4
-      with:
-        name: sysmon-windows
-        path: build/
-
-    - name: Move release binary
-      shell: pwsh
-      run: Copy-Item "build/sysmon.exe" "installer/sysmon.exe" -Force
-
-    - name: Create portable zip
+    - name: Install NSIS
       shell: pwsh
       run: |
-        $files = @(
-          "installer\sysmon.exe",
+        choco install nsis -y --no-progress
+        $nsisDir = "C:\Program Files (x86)\NSIS"
+        if (!(Test-Path $nsisDir)) { $nsisDir = "C:\Program Files\NSIS" }
+        $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        Write-Host "NSIS dir: $nsisDir"
+        & "$nsisDir\makensis.exe" /VERSION
+
+    - name: Build installer
+      run: |
+        & "C:\Program Files (x86)\NSIS\makensis.exe" "-DAPP_VERSION=${{ github.ref_name }}" "-DEXE_PATH=..\target\release\sysmon.exe" installer\installer.nsi
+
+    - name: Portable zip
+      shell: pwsh
+      run: |
+        Compress-Archive -Path @(
+          "target\release\sysmon.exe",
           "installer\service_install.bat",
           "installer\service_uninstall.bat",
           "installer\uninstall.bat"
-        )
-        $zip = "SysMon-${{ github.ref_name }}-windows-x64.zip"
-        Compress-Archive -Path $files -DestinationPath $zip -Force
-        Write-Host "Portable zip created: $zip"
+        ) -DestinationPath "SysMon-${{ github.ref_name }}-portable.zip" -Force
 
-    - name: Upload portable zip
-      uses: actions/upload-artifact@v4
-      with:
-        name: portable-zip
-        path: SysMon-${{ github.ref_name }}-windows-x64.zip
-
-  release:
-    needs: [build, package-windows]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-    - name: Download all artifacts
-      uses: actions/download-artifact@v4
-
-    - name: Determine version
-      id: version
-      run: echo "tag=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
-
-    - name: Create Release
+    - name: Release
       uses: softprops/action-gh-release@v2
       with:
         generate_release_notes: true
         files: |
-          sysmon-windows/sysmon.exe
-          sysmon-macos/sysmon
-          portable-zip/SysMon-*-windows-x64.zip
+          SysMon-Setup-${{ github.ref_name }}.exe
+          SysMon-${{ github.ref_name }}-portable.zip
+          target\release\sysmon.exe

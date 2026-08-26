@@ -7,6 +7,10 @@
 !ifndef APP_VERSION
   !define APP_VERSION "0.7.0"
 !endif
+; Override exe path from CI: makensis -DEXE_PATH=target\release\sysmon.exe
+!ifndef EXE_PATH
+  !define EXE_PATH "..\target\x86_64-pc-windows-msvc\release\sysmon.exe"
+!endif
 !define APP_PUBLISHER "SysMon"
 !define SVC_NAME "SysMon"
 
@@ -45,7 +49,7 @@ FunctionEnd
 Section "!SysMon Application" SEC_APP
     SectionIn RO
     SetOutPath "$INSTDIR"
-    File "..\target\x86_64-pc-windows-msvc\release\sysmon.exe"
+    File "${EXE_PATH}"
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
