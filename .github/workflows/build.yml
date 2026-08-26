@@ -87,12 +87,6 @@ jobs:
       shell: pwsh
       run: Copy-Item "build/sysmon.exe" "installer/sysmon.exe" -Force
 
-    - name: Install NSIS
-      run: choco install nsis -y --no-progress
-
-    - name: Build NSIS installer
-      run: makensis -DAPP_VERSION=${{ github.ref_name }} installer\installer.nsi
-
     - name: Create portable zip
       shell: pwsh
       run: |
@@ -104,15 +98,13 @@ jobs:
         )
         $zip = "SysMon-${{ github.ref_name }}-windows-x64.zip"
         Compress-Archive -Path $files -DestinationPath $zip -Force
-        Write-Host "Portable zip: $zip ($(Get-Item $zip | Select-Object -ExpandProperty Length) bytes)"
+        Write-Host "Portable zip created: $zip"
 
-    - name: Upload installer
+    - name: Upload portable zip
       uses: actions/upload-artifact@v4
       with:
-        name: installer
-        path: |
-          SysMon-Setup-${{ github.ref_name }}.exe
-          SysMon-${{ github.ref_name }}-windows-x64.zip
+        name: portable-zip
+        path: SysMon-${{ github.ref_name }}-windows-x64.zip
 
   release:
     needs: [build, package-windows]
@@ -136,5 +128,4 @@ jobs:
         files: |
           sysmon-windows/sysmon.exe
           sysmon-macos/sysmon
-          installer/SysMon-Setup-${{ steps.version.outputs.tag }}.exe
-          installer/SysMon-${{ steps.version.outputs.tag }}-windows-x64.zip
+          portable-zip/SysMon-*-windows-x64.zip
