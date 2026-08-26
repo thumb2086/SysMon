@@ -15,8 +15,9 @@ pub struct SysMonApp {
     tray: Option<TrayManager>,
     i18n: I18n,
     current_tab: Tab,
-    quit_requested: bool,
     applied_theme: String,
+    /// We control all Visible() commands ourselves, so we can track it reliably.
+    window_visible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +30,6 @@ enum Tab {
 
 impl SysMonApp {
     pub fn new(config: Config) -> Self {
-        // Prefer attaching to the background service if it is running.
         let (data, monitor, attached_to_service) = if crate::ipc::is_service_available() {
             tracing::info!("Attaching to running SysMon service via IPC");
             let data = Arc::new(RwLock::new(MonitorData::default()));
@@ -51,16 +51,18 @@ impl SysMonApp {
             (data, Some(svc), false)
         };
 
+        let window_visible = !config.general.start_minimized;
+
         SysMonApp {
             i18n: I18n::new(&config.interface.language),
-            applied_theme: config.interface.theme.clone(),
             tray: Some(TrayManager::new()),
             config,
             data,
             monitor,
             attached_to_service,
             current_tab: Tab::Dashboard,
-            quit_requested: false,
+            applied_theme: String::new(),
+            window_visible,
         }
     }
 
@@ -70,48 +72,45 @@ impl SysMonApp {
             _ => ctx.set_visuals(egui::Visuals::dark()),
         }
     }
+}
 
-    fn handle_tray_and_window_events(&mut self, ctx: &egui::Context) {
+impl eframe::App for SysMonApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Wake up once per second so data refreshes even when idle.
+        ctx.request_repaint_after(Duration::from_secs(1));
+
+        // Apply theme on first frame and when changed.
+        if self.applied_theme.is_empty() || self.applied_theme != self.config.interface.theme {
+            Self::apply_theme(ctx, &self.config.interface.theme);
+            self.applied_theme = self.config.interface.theme.clone();
+        }
+
+        // ---- Tray events ----
         if let Some(tray) = &mut self.tray {
             match tray.poll_events() {
-                TrayAction::Show => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                TrayAction::Hide => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                TrayAction::Toggle => {
+                    self.window_visible = !self.window_visible;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.window_visible));
+                    if self.window_visible {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
                 }
                 TrayAction::Quit => {
-                    self.quit_requested = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    tracing::info!("Quit requested from tray");
+                    std::process::exit(0);
                 }
                 TrayAction::None => {}
             }
         }
 
-        // Intercept window close: hide to tray instead of quitting.
-        let close_requested =
-            ctx.input(|i| i.viewport().close_requested());
-        if close_requested && !self.quit_requested && self.config.general.minimize_to_tray {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            tracing::debug!("Window closed to tray");
-        }
-    }
-}
-
-impl eframe::App for SysMonApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(500));
-
-        self.handle_tray_and_window_events(ctx);
-
-        if self.applied_theme != self.config.interface.theme {
-            Self::apply_theme(ctx, &self.config.interface.theme);
-            self.applied_theme = self.config.interface.theme.clone();
+        // ---- Window close button: quit the app cleanly ----
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested {
+            tracing::info!("Quit requested from window close");
+            std::process::exit(0);
         }
 
-        // Zero-blocking read of the latest monitor snapshot.
+        // Zero-blocking read of the latest snapshot.
         let snapshot = self.data.read().unwrap().clone();
 
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
@@ -136,23 +135,9 @@ impl eframe::App for SysMonApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.current_tab {
-                Tab::Dashboard => crate::ui::dashboard::render(
-                    ui,
-                    &snapshot,
-                    &self.config,
-                    &self.i18n,
-                ),
-                Tab::Network => crate::ui::network::render(
-                    ui,
-                    &snapshot,
-                    &self.config,
-                    &self.i18n,
-                ),
-                Tab::Processes => crate::ui::processes::render(
-                    ui,
-                    &snapshot,
-                    &self.i18n,
-                ),
+                Tab::Dashboard => crate::ui::dashboard::render(ui, &snapshot, &self.config, &self.i18n),
+                Tab::Network => crate::ui::network::render(ui, &snapshot, &self.config, &self.i18n),
+                Tab::Processes => crate::ui::processes::render(ui, &snapshot, &self.i18n),
                 Tab::Settings => {
                     match crate::ui::settings::render(ui, &mut self.config, &self.i18n, self.attached_to_service) {
                         crate::ui::settings::SettingsAction::Saved => {
@@ -167,7 +152,6 @@ impl eframe::App for SysMonApp {
             }
         });
     }
-
 }
 
 impl Drop for SysMonApp {

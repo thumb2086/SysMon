@@ -1,37 +1,20 @@
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent, Icon};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrayAction {
     None,
-    Show,
-    Hide,
+    Toggle,
     Quit,
 }
 
 pub struct TrayManager {
     _tray: Option<TrayIcon>,
-    show_id: MenuId,
-    hide_id: MenuId,
-    quit_id: MenuId,
-    visible: bool,
 }
 
 impl TrayManager {
     pub fn new() -> Self {
-        let show_id = MenuId::new("sysmon_show");
-        let hide_id = MenuId::new("sysmon_hide");
-        let quit_id = MenuId::new("sysmon_quit");
-
-        let menu = Menu::new();
-        let _ = menu.append(&MenuItem::with_id(show_id.clone(), "顯示視窗", true, None));
-        let _ = menu.append(&MenuItem::with_id(hide_id.clone(), "隱藏視窗", true, None));
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&MenuItem::with_id(quit_id.clone(), "離開", true, None));
-
-let tray = match TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_tooltip("SysMon")
+        let tray = match TrayIconBuilder::new()
+            .with_tooltip("SysMon - Click: Toggle, Right-click: Quit")
             .with_icon(generate_tray_icon())
             .build()
         {
@@ -42,50 +25,22 @@ let tray = match TrayIconBuilder::new()
             }
         };
 
-        TrayManager {
-            _tray: tray,
-            show_id,
-            hide_id,
-            quit_id,
-            visible: true,
-        }
+        TrayManager { _tray: tray }
     }
 
-    pub fn poll_events(&self) -> TrayAction {
-        // Handle menu events
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id == self.quit_id {
-                return TrayAction::Quit;
-            } else if event.id == self.show_id {
-                return TrayAction::Show;
-            } else if event.id == self.hide_id {
-                return TrayAction::Hide;
-            }
-        }
-
-        // Handle tray icon click events
+    pub fn poll_events(&mut self) -> TrayAction {
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
             match event {
                 TrayIconEvent::Click {
                     button: tray_icon::MouseButton::Left,
                     button_state: tray_icon::MouseButtonState::Up,
                     ..
-                } => {
-                    return if self.visible {
-                        TrayAction::Hide
-                    } else {
-                        TrayAction::Show
-                    };
-                }
+                } => return TrayAction::Toggle,
                 TrayIconEvent::Click {
                     button: tray_icon::MouseButton::Right,
                     button_state: tray_icon::MouseButtonState::Up,
                     ..
-                } => {
-                    // Right-click shows menu (handled by MenuEvent above)
-                    // But also handle as quit for direct right-click
-                    return TrayAction::Quit;
-                }
+                } => return TrayAction::Quit,
                 _ => {}
             }
         }
@@ -93,7 +48,7 @@ let tray = match TrayIconBuilder::new()
     }
 }
 
-fn generate_tray_icon() -> tray_icon::Icon {
+fn generate_tray_icon() -> Icon {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
 
@@ -148,5 +103,5 @@ fn generate_tray_icon() -> tray_icon::Icon {
         }
     }
 
-    tray_icon::Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid tray icon")
+    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid tray icon")
 }
